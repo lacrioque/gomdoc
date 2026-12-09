@@ -5,10 +5,20 @@ set -e
 # Usage: curl -fsSL https://raw.githubusercontent.com/lacrioque/gomdoc/main/install.sh | sh
 # With version: curl -fsSL ... | sh -s -- v2.0.1
 # List versions: curl -fsSL ... | sh -s -- --list
+# AI agents / CI: curl -fsSL ... | sh -s -- --non-interactive --with-skill
 
 REPO="lacrioque/gomdoc"
-INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
-VERSION="${1:-latest}"
+DEFAULT_INSTALL_DIR="/usr/local/bin"
+USER_INSTALL_DIR="$HOME/.local/bin"
+# Remember whether the caller chose the directory: an explicit choice is
+# never silently replaced by the non-interactive fallback.
+INSTALL_DIR_WAS_SET="${INSTALL_DIR:+1}"
+INSTALL_DIR="${INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
+VERSION="latest"
+ACTION="install"
+NON_INTERACTIVE="${GOMDOC_NONINTERACTIVE:-0}"
+# ask | yes | no
+SKILL_MODE="ask"
 
 usage() {
     echo "gomdoc installer"
@@ -18,13 +28,33 @@ usage() {
     echo "  curl -fsSL ... | sh -s -- [options]"
     echo ""
     echo "Options:"
-    echo "  --help       Show this help message"
-    echo "  --list       List available versions"
-    echo "  v2.0.1       Install a specific version"
-    echo "  latest       Install the latest version (default)"
+    echo "  --help             Show this help message"
+    echo "  --list             List available versions"
+    echo "  --non-interactive  Never prompt, for AI agents and CI (alias: --yes, -y)."
+    echo "                     Never asks for a sudo password: falls back to"
+    echo "                     $USER_INSTALL_DIR when $DEFAULT_INSTALL_DIR is not writable."
+    echo "  --with-skill       Install the Claude Code skill without asking"
+    echo "  --no-skill         Do not install the Claude Code skill"
+    echo "  v2.0.1             Install a specific version"
+    echo "  latest             Install the latest version (default)"
     echo ""
     echo "Environment:"
-    echo "  INSTALL_DIR  Installation directory (default: /usr/local/bin)"
+    echo "  INSTALL_DIR            Installation directory (default: $DEFAULT_INSTALL_DIR)"
+    echo "  GOMDOC_NONINTERACTIVE  Set to 1 for the same effect as --non-interactive"
+}
+
+parse_args() {
+    for ARG in "$@"; do
+        case "$ARG" in
+            --help|-h) ACTION="help" ;;
+            --list|-l) ACTION="list" ;;
+            --non-interactive|--yes|-y) NON_INTERACTIVE=1 ;;
+            --with-skill) SKILL_MODE="yes" ;;
+            --no-skill) SKILL_MODE="no" ;;
+            -*) echo "Error: unknown option: $ARG" && usage && exit 1 ;;
+            *) VERSION="$ARG" ;;
+        esac
+    done
 }
 
 list_versions() {
@@ -108,30 +138,74 @@ download_and_install() {
 
     chmod +x "$BINARY"
 
-    mkdir -p "$INSTALL_DIR" 2>/dev/null || true
-
-    if [ -w "$INSTALL_DIR" ]; then
-        mv "$BINARY" "$INSTALL_DIR/gomdoc"
-    else
-        echo "Installing to $INSTALL_DIR (requires sudo)"
-        sudo mkdir -p "$INSTALL_DIR"
-        sudo mv "$BINARY" "$INSTALL_DIR/gomdoc"
-    fi
+    place_binary "$BINARY"
 
     echo ""
     echo "gomdoc $VERSION installed to $INSTALL_DIR/gomdoc"
+    warn_if_not_on_path
+}
+
+# Moves the binary into INSTALL_DIR. Interactive runs may prompt for sudo;
+# non-interactive runs must never block on a password prompt.
+place_binary() {
+    mkdir -p "$INSTALL_DIR" 2>/dev/null || true
+
+    if [ -w "$INSTALL_DIR" ]; then
+        mv "$1" "$INSTALL_DIR/gomdoc"
+        return
+    fi
+
+    if [ "$NON_INTERACTIVE" != "1" ]; then
+        echo "Installing to $INSTALL_DIR (requires sudo)"
+        sudo mkdir -p "$INSTALL_DIR"
+        sudo mv "$1" "$INSTALL_DIR/gomdoc"
+        return
+    fi
+
+    if sudo -n true 2>/dev/null; then
+        sudo -n mkdir -p "$INSTALL_DIR"
+        sudo -n mv "$1" "$INSTALL_DIR/gomdoc"
+        return
+    fi
+
+    if [ -n "$INSTALL_DIR_WAS_SET" ]; then
+        echo "Error: $INSTALL_DIR is not writable and sudo needs a password (non-interactive mode)."
+        exit 1
+    fi
+
+    echo "$INSTALL_DIR is not writable; installing to $USER_INSTALL_DIR instead."
+    INSTALL_DIR="$USER_INSTALL_DIR"
+    mkdir -p "$INSTALL_DIR"
+    mv "$1" "$INSTALL_DIR/gomdoc"
+}
+
+warn_if_not_on_path() {
+    case ":$PATH:" in
+        *":$INSTALL_DIR:"*) return ;;
+    esac
+    echo "Warning: $INSTALL_DIR is not on PATH. Add it with:"
+    echo "  export PATH=\"$INSTALL_DIR:\$PATH\""
 }
 
 install_skill() {
     SKILL_DIR="$HOME/.claude/skills/gomdoc-setup"
     SKILL_URL="https://raw.githubusercontent.com/$REPO/main/.claude/skills/gomdoc-setup/SKILL.md"
 
+    if [ "$SKILL_MODE" = "no" ]; then
+        return
+    fi
+
     echo ""
     echo "Claude Code skill available: /gomdoc-setup"
     echo "  Configures gomdoc MCP for any project with a single command."
 
+    if [ "$SKILL_MODE" = "yes" ]; then
+        download_skill
+        return
+    fi
+
     # Check if we can prompt interactively
-    if [ ! -t 0 ]; then
+    if [ "$NON_INTERACTIVE" = "1" ] || [ ! -t 0 ]; then
         echo ""
         echo "To install the skill globally, run:"
         echo "  mkdir -p $SKILL_DIR && curl -fsSL $SKILL_URL -o $SKILL_DIR/SKILL.md"
@@ -143,14 +217,7 @@ install_skill() {
 
     case "$REPLY" in
         [yY]|[yY][eE][sS])
-            mkdir -p "$SKILL_DIR"
-            if curl -fsSL -o "$SKILL_DIR/SKILL.md" "$SKILL_URL"; then
-                echo "Skill installed to $SKILL_DIR"
-                echo "Use /gomdoc-setup in any project to configure the MCP server."
-            else
-                echo "Warning: could not download skill file."
-                echo "You can install it manually from: $SKILL_URL"
-            fi
+            download_skill
             ;;
         *)
             echo "Skipped. You can install later with:"
@@ -159,19 +226,31 @@ install_skill() {
     esac
 }
 
+download_skill() {
+    mkdir -p "$SKILL_DIR"
+    if curl -fsSL -o "$SKILL_DIR/SKILL.md" "$SKILL_URL"; then
+        echo "Skill installed to $SKILL_DIR"
+        echo "Use /gomdoc-setup in any project to configure the MCP server."
+        return
+    fi
+    echo "Warning: could not download skill file."
+    echo "You can install it manually from: $SKILL_URL"
+}
+
 print_summary() {
     echo ""
     echo "Get started:"
     echo "  gomdoc -dir /path/to/docs        # HTTP server + MCP on /mcp/"
 }
 
-# Handle flags
-case "$VERSION" in
-    --help|-h)
+parse_args "$@"
+
+case "$ACTION" in
+    help)
         usage
         exit 0
         ;;
-    --list|-l)
+    list)
         list_versions
         exit 0
         ;;

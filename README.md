@@ -35,6 +35,14 @@ INSTALL_DIR=~/.local/bin curl -fsSL https://raw.githubusercontent.com/lacrioque/
 
 The installer will also offer to install the `/gomdoc-setup` Claude Code skill globally, which lets you run `/gomdoc-setup docs/` in any project to configure the MCP server.
 
+**AI agents and CI** can run the installer without any prompts:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lacrioque/gomdoc/main/install.sh | sh -s -- --non-interactive --with-skill
+```
+
+`--non-interactive` (alias `--yes`, or `GOMDOC_NONINTERACTIVE=1`) never asks a question and never waits for a sudo password: when `/usr/local/bin` is not writable it installs to `~/.local/bin` instead. Add `--with-skill` to install the Claude Code skill as well, or `--no-skill` to skip it.
+
 ### From Source
 
 ```bash
