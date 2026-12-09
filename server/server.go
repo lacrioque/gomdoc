@@ -448,14 +448,10 @@ body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
     line-height: 1.6;
     color: var(--color-text);
-    max-width: 1200px;
+    max-width: 100%;
     margin: 0 auto;
     padding: 20px;
     background-color: var(--color-bg);
-}
-
-body.has-sidebar {
-    max-width: 1200px;
 }
 
 /* Navigation */
